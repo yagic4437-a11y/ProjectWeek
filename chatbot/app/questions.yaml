@@ -1,0 +1,132 @@
+# Question catalog of the company chatbot.
+# The questions are ALWAYS asked in this order.
+#
+# Fields per question:
+#   id:             unique identifier (stored in the DB)
+#   text:           the question as shown to employees
+#   type:           "open" (free text) or "choice" (selection from options)
+#   required:       true = the answer must not be empty
+#   needs_followup: true = the AI may ask at most MAX_FOLLOWUPS_PER_QUESTION
+#                   follow-up questions here if the answer is too vague
+#   options:        only for type "choice": allowed answers
+#   ask_if:         optional condition "<question_id> == <value>"; the question
+#                   is only asked if a previous answer matches, otherwise it is
+#                   skipped silently
+
+questions:
+  - id: category
+    text: "First — are you bringing a problem you're currently facing, or an idea for an AI application?"
+    type: choice
+    required: true
+    needs_followup: false
+    options:
+      - "Problem"
+      - "Idea"
+
+  - id: title
+    text: "In a few words, what should we call this? (a short title)"
+    type: open
+    required: true
+    needs_followup: false
+
+  - id: description_problem
+    text: "Describe the problem: how does this work today? Walk me through the current process or situation step by step — not the AI solution yet."
+    type: open
+    required: true
+    needs_followup: true
+    ask_if: "category == Problem"
+
+  - id: description_idea
+    text: "Describe your idea: what would this AI do, and how is this task handled today (if at all)?"
+    type: open
+    required: true
+    needs_followup: true
+    ask_if: "category == Idea"
+
+  - id: goal
+    text: "What would an ideal outcome look like? If possible, make it measurable (e.g. 'cut processing time by 50%')."
+    type: open
+    required: true
+    needs_followup: true
+
+  - id: department
+    text: "Which department or team does this belong to?"
+    type: open
+    required: true
+    needs_followup: false
+
+  - id: people_involved
+    text: "Who performs this task today, and who would benefit from a solution — just you, your team, several departments, or external customers?"
+    type: open
+    required: true
+    needs_followup: false
+
+  - id: frequency
+    text: "How often does this happen, or how often would a solution be used?"
+    type: open
+    required: true
+    needs_followup: false
+
+  - id: time_cost
+    text: "Roughly how much time or effort does this currently take? (a rough estimate is fine)"
+    type: open
+    required: false
+    needs_followup: false
+
+  - id: tools_systems
+    text: "Which tools, systems or software are involved today? (e.g. SAP, Excel, Outlook)"
+    type: open
+    required: true
+    needs_followup: false
+
+  - id: data_involved
+    text: "What data or documents are involved, and where do they live? (e.g. Excel files, a database, emails, scanned PDFs)"
+    type: open
+    required: true
+    needs_followup: true
+
+  - id: data_access
+    text: "Is that data readily available and are you allowed to use it, or are there access or legal restrictions?"
+    type: open
+    required: true
+    needs_followup: false
+
+  - id: personal_data
+    text: "Does this involve personal data about individuals?"
+    type: choice
+    required: true
+    needs_followup: false
+    options:
+      - "No personal data"
+      - "Yes, some personal data"
+      - "Yes, sensitive categories"
+
+  - id: decision_impact
+    text: "Would this AI influence decisions that affect people (customers or employees)? If so, how?"
+    type: open
+    required: false
+    needs_followup: false
+
+  - id: strategic_fit
+    text: "How does this connect to your team's or company's priorities for the next 12 months?"
+    type: open
+    required: false
+    needs_followup: false
+
+  - id: sponsor_budget
+    text: "Is there someone who would sponsor or own this (e.g. a manager), and any sense of budget or appetite to pursue it?"
+    type: open
+    required: false
+    needs_followup: false
+
+  - id: timeline
+    text: "Any expectation on timing — when would you ideally want this live?"
+    type: open
+    required: false
+    needs_followup: false
+
+  - id: anything_else
+    text: "Anything else that's important for understanding this that I haven't asked about?"
+    type: open
+    required: false
+    needs_followup: false

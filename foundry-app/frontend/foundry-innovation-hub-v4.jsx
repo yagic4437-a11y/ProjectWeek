@@ -393,9 +393,13 @@ const STRINGS = {
     trendIdeas: "Top 5 AI ideas", trendIdeasSub: "Ranked by votes", noIdeasYet: "No solutions proposed yet.",
 
     intakeEyebrow: "Ideation & Intake", intakeTitle: "Pitch an idea",
-    intakeDesc: "Describe a pain point in plain language. The assistant shapes it into a use case, warns you if it already exists, and splits it if it's really several problems.",
-    chatAssistantName: "Intake Assistant", chatStatus: "online · shapes ideas into use cases",
-    chatPlaceholder: "Describe the task or pain point…", chatSendAria: "Send",
+    intakeDesc: "Answer a short structured survey about a problem or an AI idea. When you're done, we turn your answers into a use case on the Community Board.",
+    chatAssistantName: "Intake Assistant", chatStatus: "online · runs the intake survey",
+    chatPlaceholder: "Type your answer…", chatSendAria: "Send",
+    endConversation: "End conversation", startNewSubmission: "Submit another idea",
+    chatEndedPlaceholder: "This conversation has ended.",
+    connectError: "Couldn't reach the survey assistant. Is the chatbot service running?",
+    creatingUseCase: "Turning your answers into a use case…",
     ctxClear: "clear",
     draftedTitle: "Drafted use case",
     fieldTitle: "Title", fieldDept: "Department", fieldProblem: "Problem",
@@ -458,9 +462,13 @@ const STRINGS = {
     trendIdeas: "Top 5 KI-Ideen", trendIdeasSub: "Sortiert nach Stimmen", noIdeasYet: "Noch keine Lösungen vorgeschlagen.",
 
     intakeEyebrow: "Ideenfindung & Aufnahme", intakeTitle: "Eine Idee einreichen",
-    intakeDesc: "Beschreibe ein Problem in einfachen Worten. Der Assistent formt daraus einen Anwendungsfall, warnt dich bei möglichen Duplikaten und teilt ihn auf, wenn es eigentlich mehrere Probleme sind.",
-    chatAssistantName: "Aufnahme-Assistent", chatStatus: "online · formt Ideen zu Anwendungsfällen",
-    chatPlaceholder: "Beschreibe die Aufgabe oder das Problem…", chatSendAria: "Senden",
+    intakeDesc: "Beantworte eine kurze strukturierte Befragung zu einem Problem oder einer KI-Idee. Am Ende erstellen wir daraus einen Anwendungsfall auf dem Community-Board.",
+    chatAssistantName: "Aufnahme-Assistent", chatStatus: "online · führt die Aufnahme-Befragung durch",
+    chatPlaceholder: "Gib deine Antwort ein…", chatSendAria: "Senden",
+    endConversation: "Gespräch beenden", startNewSubmission: "Weitere Idee einreichen",
+    chatEndedPlaceholder: "Dieses Gespräch wurde beendet.",
+    connectError: "Der Aufnahme-Assistent ist nicht erreichbar. Läuft der Chatbot-Dienst?",
+    creatingUseCase: "Deine Antworten werden in einen Anwendungsfall umgewandelt…",
     ctxClear: "entfernen",
     draftedTitle: "Entworfener Anwendungsfall",
     fieldTitle: "Titel", fieldDept: "Abteilung", fieldProblem: "Problem",
@@ -534,6 +542,7 @@ const MSG = {
     postedPendingReview: (id, err) => `Posted as ${id}. The AI reviewer is unavailable right now (${err}), so it's flagged for manual review instead of being blocked.`,
     postedOk: (id) => `Posted as ${id}. The workforce can now vote on it and add rival approaches. Head to the board to watch it climb.`,
     postFailed: (err) => `Couldn't post this to the backend: ${err}`,
+    answersFetchFailed: (err) => `I saved your answers, but couldn't automatically create a board entry (${err}). You can share these details with your team directly.`,
     complianceStat: (done, total, pct) => `${done}/${total} cleared · ${pct}%`,
     votesOnApproach: (n, author) => `${n} votes on this approach · by ${author}`,
     approvedFundedAmount: (cost) => `Approved & funded — €${cost.toLocaleString()}`,
@@ -559,6 +568,7 @@ const MSG = {
     postedPendingReview: (id, err) => `Als ${id} gespeichert. Die KI-Prüfung ist gerade nicht verfügbar (${err}), daher zur manuellen Prüfung markiert statt blockiert.`,
     postedOk: (id) => `Als ${id} gepostet. Das Team kann jetzt darüber abstimmen und eigene Ansätze hinzufügen. Auf dem Board mitverfolgen.`,
     postFailed: (err) => `Konnte nicht ans Backend gesendet werden: ${err}`,
+    answersFetchFailed: (err) => `Deine Antworten wurden gespeichert, aber es konnte kein Board-Eintrag automatisch erstellt werden (${err}). Du kannst die Details direkt mit deinem Team teilen.`,
     complianceStat: (done, total, pct) => `${done}/${total} erledigt · ${pct}%`,
     votesOnApproach: (n, author) => `${n} Stimmen für diesen Ansatz · von ${author}`,
     approvedFundedAmount: (cost) => `Genehmigt & finanziert — €${cost.toLocaleString()}`,
@@ -730,6 +740,10 @@ const totalSolVotes = (p) => p.solutions.reduce((s, x) => s + x.upvotes, 0);
 // response with is_duplicate/is_too_big/suggested_sub_cases instead of overriding status),
 // and let POST /api/use-cases/{id}/comments accept an optional solution_id in the body.
 const API_BASE = "http://localhost:8000";
+
+// The Intake tab's survey chatbot is a separate FastAPI service (see /chatbot in the
+// repo) — it has its own DB and question flow, so it runs on its own port.
+const CHATBOT_BASE = "http://localhost:8001";
 
 // TODO: replace with the real logged-in user once auth exists.
 const CURRENT_USER_ID = 1;
@@ -1003,111 +1017,146 @@ function NotificationBell({ open, setOpen, unread, setUnread }) {
 }
 
 /* ============================ PAGE 1: INTAKE ============================ */
-function Intake({ ctx, clearCtx, problems, addProblem, goBoard }) {
+function Intake({ ctx, clearCtx, addProblem, goBoard }) {
   const { t, tm, lang, deptLabel } = useLang();
+  const [sessionId, setSessionId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [typing, setTyping] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const [creatingUseCase, setCreatingUseCase] = useState(false);
   const scrollRef = useRef(null);
+  const postedRef = useRef(false); // guards against double-posting the same session
 
-  useEffect(() => {
-    const greet = ctx
-      ? { role: "bot", type: "text", text: tm("greetCtx")(ctx.title[lang], ctx.goal[lang]) }
-      : { role: "bot", type: "text", text: tm("greetDefault") };
-    setMessages([greet]);
-  }, [ctx, lang]);
+  // A choice question is rendered by the backend as
+  // "... (Please answer with: Option A / Option B)" — parse that out so we
+  // can offer clickable quick-reply chips instead of forcing free typing.
+  const parseChoices = (text) => {
+    const match = /\(Please answer with: (.+)\)\s*$/.exec(text || "");
+    if (!match) return null;
+    return match[1].split(" / ").map(s => s.trim()).filter(Boolean);
+  };
+
+  const startSession = () => {
+    setSessionId(null);
+    setMessages([]);
+    setFinished(false);
+    postedRef.current = false;
+    setTyping(true);
+    fetch(`${CHATBOT_BASE}/chat/start`, { method: "POST" })
+      .then(res => { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.json(); })
+      .then(data => {
+        setTyping(false);
+        setSessionId(data.session_id);
+        setMessages([{ role: "bot", text: data.message }]);
+      })
+      .catch(err => {
+        setTyping(false);
+        setMessages([{ role: "bot", text: `${t("connectError")} (${err.message})` }]);
+      });
+  };
+
+  useEffect(() => { startSession(); }, []);
 
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
   }, [messages, typing]);
 
-  const guessDept = (txt) => {
-    txt = txt.toLowerCase();
-    if (/invoic|expense|forecast|budget|cash|finance|payment|ledger|rechnung|kosten|zahlung/.test(txt)) return "Finance";
-    if (/defect|shop|line|inventory|machine|plant|produc|part|sensor|fehler|lager|maschine|fertigung/.test(txt)) return "Production";
-    if (/hire|onboard|employee|policy|hr|people|staff|payroll|einstellung|mitarbeiter|personal/.test(txt)) return "People";
-    if (/ticket|support|customer|complaint|call|chat|kunde|beschwerde/.test(txt)) return "Support";
-    return "Production";
-  };
+  // Once the survey is complete (naturally or via "End conversation"), pull the
+  // structured answers back and turn them into a Community Board use case.
+  const autoCreateUseCase = (sid) => {
+    if (postedRef.current) return;
+    postedRef.current = true;
+    setCreatingUseCase(true);
 
-  const respond = (text) => {
-    setTyping(true);
-    setTimeout(() => {
-      setTyping(false);
-      const low = text.toLowerCase();
-      const dup = /invoic|expense|rechnung/.test(low)
-        ? problems.find(p => /invoic|expense|rechnung/.test(p.title.toLowerCase())) : null;
-      const broad = text.split(/\s+/).length > 38 || (text.match(/ and | und /g) || []).length >= 3;
+    fetch(`${CHATBOT_BASE}/chat/${sid}/answers`)
+      .then(res => { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.json(); })
+      .then(data => {
+        const a = data.answers || {};
+        const category = data.category || a.category;
+        const problemText = category === "Idea" ? a.description_idea : a.description_problem;
+        const parts = [problemText || a.anything_else || ""].filter(Boolean);
+        if (a.goal) parts.push(`Goal: ${a.goal}`);
+        if (a.frequency) parts.push(`Frequency: ${a.frequency}`);
+        if (a.people_involved) parts.push(`Who's involved: ${a.people_involved}`);
+        if (a.tools_systems) parts.push(`Tools/systems involved: ${a.tools_systems}`);
+        if (a.data_involved) parts.push(`Data involved: ${a.data_involved}`);
+        if (a.personal_data) parts.push(`Personal data: ${a.personal_data}`);
 
-      if (dup) {
-        setMessages(prev => [...prev, {
-          role: "bot", type: "duplicate", dup,
-          text: tm("dupText")()
-        }]);
-      } else if (broad) {
-        setMessages(prev => [...prev, {
-          role: "bot", type: "split",
-          text: tm("splitText")(),
-          parts: [tm("splitPart1"), tm("splitPart2"), tm("splitPart3")]
-        }]);
-      } else {
-        const dept = guessDept(text);
-        const title = text.length > 60 ? text.slice(0, 57).trim() + "…" : text;
-        const approachText = { en: "An AI assistant that handles the repetitive steps and escalates only the exceptions to a person.",
-          de: "Ein KI-Assistent, der die sich wiederholenden Schritte übernimmt und nur Ausnahmen an eine Person eskaliert." };
-        const dataText = {
-          en: dept === "Finance" ? "ERP records, supplier data" : dept === "People" ? "HR records (restricted)" : "operational logs",
-          de: dept === "Finance" ? "ERP-Datensätze, Lieferantendaten" : dept === "People" ? "Personalakten (eingeschränkt)" : "Betriebsprotokolle",
+        const payload = {
+          title: a.title || "Untitled submission",
+          dept: guessDeptFromText(`${a.department || ""} ${problemText || ""}`),
+          summary: parts.join("\n\n") || "No description captured.",
+          status: "open",
+          upvotes: 1,
+          author_id: CURRENT_USER_ID,
+          focus: ctx ? ctx.id : null,
         };
-        setMessages(prev => [...prev, {
-          role: "bot", type: "summary",
-          summary: {
-            title: title.charAt(0).toUpperCase() + title.slice(1),
-            dept,
-            problem: text.trim(),
-            approach: approachText[lang],
-            data: dataText[lang],
-          }
-        }]);
-      }
-    }, 900);
+        return addProblem(payload);
+      })
+      .then(result => {
+        setCreatingUseCase(false);
+        const data = result.data || result;
+        const displayId = data.id ?? "?";
+        let text = tm("postedOk")(displayId);
+        if (data.is_duplicate) {
+          text = tm("postedDuplicate")(displayId, data.duplicate_case_id);
+        } else if (data.is_too_big) {
+          text = tm("postedTooBig")(displayId, (data.suggested_sub_cases || []).join(", "));
+        }
+        setMessages(prev => [...prev, { role: "bot", text }]);
+      })
+      .catch(err => {
+        setCreatingUseCase(false);
+        setMessages(prev => [...prev, { role: "bot", text: tm("answersFetchFailed")(err.message) }]);
+      });
   };
 
   const send = (text) => {
     const val = (text ?? input).trim();
-    if (!val) return;
-    setMessages(prev => [...prev, { role: "user", type: "text", text: val }]);
+    if (!val || !sessionId || finished || typing) return;
+    setMessages(prev => [...prev, { role: "user", text: val }]);
     setInput("");
-    respond(val);
+    setTyping(true);
+    fetch(`${CHATBOT_BASE}/chat/message`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: sessionId, answer: val }),
+    })
+      .then(res => { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.json(); })
+      .then(data => {
+        setTyping(false);
+        setMessages(prev => [...prev, { role: "bot", text: data.message }]);
+        if (data.finished) {
+          setFinished(true);
+          autoCreateUseCase(sessionId);
+        }
+      })
+      .catch(err => {
+        setTyping(false);
+        setMessages(prev => [...prev, { role: "bot", text: `${t("connectError")} (${err.message})` }]);
+      });
   };
 
-  const postSummary = async (s) => {
-    // Payload aligned with the seedProblems shape, as requested: title / dept / summary /
-    // status: "open" / upvotes: 1 — plus author_id (backend requires it) and focus (the
-    // management focus area this was drafted against, if any).
-    const payload = {
-      title: s.title,
-      dept: s.dept,
-      summary: s.problem,
-      status: "open",
-      upvotes: 1,
-      author_id: CURRENT_USER_ID,
-      focus: ctx ? ctx.id : null,
-    };
-    try {
-      const result = await addProblem(payload);
-      const data = result.data || result;
-      const displayId = data.id ?? "?";
-      let text = tm("postedOk")(displayId);
-      if (data.is_duplicate) {
-        text = tm("postedDuplicate")(displayId, data.duplicate_case_id);
-      } else if (data.is_too_big) {
-        text = tm("postedTooBig")(displayId, (data.suggested_sub_cases || []).join(", "));
-      }
-      setMessages(prev => [...prev, { role: "bot", type: "text", text }]);
-    } catch (err) {
-      setMessages(prev => [...prev, { role: "bot", type: "text", text: tm("postFailed")(err.message) }]);
-    }
+  const endConversation = () => {
+    if (!sessionId || finished) return;
+    setTyping(true);
+    fetch(`${CHATBOT_BASE}/chat/end`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: sessionId }),
+    })
+      .then(res => { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.json(); })
+      .then(data => {
+        setTyping(false);
+        setMessages(prev => [...prev, { role: "bot", text: data.message }]);
+        setFinished(true);
+        autoCreateUseCase(sessionId);
+      })
+      .catch(err => {
+        setTyping(false);
+        setMessages(prev => [...prev, { role: "bot", text: `${t("connectError")} (${err.message})` }]);
+      });
   };
 
   return (
@@ -1130,16 +1179,21 @@ function Intake({ ctx, clearCtx, problems, addProblem, goBoard }) {
       <div className="chat-shell">
         <div className="chat-top">
           <div className="bot-ava"><Sparkles size={19} /></div>
-          <div>
+          <div style={{ flex: 1 }}>
             <div className="t">{t("chatAssistantName")}</div>
             <div className="s"><CircleDot size={11} /> {t("chatStatus")}</div>
           </div>
+          {!finished ? (
+            <button className="chip" onClick={endConversation} disabled={!sessionId}>{t("endConversation")}</button>
+          ) : (
+            <button className="chip" onClick={startSession}>{t("startNewSubmission")}</button>
+          )}
         </div>
 
         <div className="chat-scroll" ref={scrollRef}>
           {messages.map((msg, i) => (
-            <Message key={i} m={msg} onPost={postSummary} goBoard={goBoard}
-                     onSplit={(p) => send(p)} />
+            <Message key={i} m={msg} onQuickReply={send} parseChoices={parseChoices}
+                     isLast={i === messages.length - 1} disabled={finished || typing} />
           ))}
           {typing && (
             <div className="msg bot">
@@ -1147,11 +1201,10 @@ function Intake({ ctx, clearCtx, problems, addProblem, goBoard }) {
               <div className="bubble typing"><span /><span /><span /></div>
             </div>
           )}
-          {messages.length === 1 && !typing && (
-            <div className="chips">
-              {[tm("chip1"), tm("chip2"), tm("chip3")].map(c => (
-                <button key={c} className="chip" onClick={() => send(c)}>{c}</button>
-              ))}
+          {creatingUseCase && (
+            <div className="msg bot">
+              <div className="msg-ava"><Sparkles size={15} /></div>
+              <div className="bubble">{t("creatingUseCase")}</div>
             </div>
           )}
         </div>
@@ -1159,70 +1212,17 @@ function Intake({ ctx, clearCtx, problems, addProblem, goBoard }) {
         <div className="chat-input">
           <input value={input} onChange={e => setInput(e.target.value)}
                  onKeyDown={e => e.key === "Enter" && send()}
-                 placeholder={t("chatPlaceholder")} />
-          <button className="icon-btn" onClick={() => send()} aria-label={t("chatSendAria")}><Send size={17} /></button>
+                 disabled={finished || !sessionId}
+                 placeholder={finished ? t("chatEndedPlaceholder") : t("chatPlaceholder")} />
+          <button className="icon-btn" onClick={() => send()} disabled={finished || !sessionId}
+                  aria-label={t("chatSendAria")}><Send size={17} /></button>
         </div>
       </div>
     </div>
   );
 }
 
-function DraftedUseCaseCard({ summary, onPost }) {
-  const { t, deptLabel } = useLang();
-  // Title / Department / Problem start pre-filled from what the assistant drafted, but are
-  // all editable — the person can correct them (including the guessed department) before
-  // it goes to the backend.
-  const [title, setTitle] = useState(summary.title);
-  const [dept, setDept] = useState(summary.dept);
-  const [problem, setProblem] = useState(summary.problem);
-  const [posting, setPosting] = useState(false);
-
-  const handlePost = async () => {
-    if (!title.trim() || !problem.trim() || posting) return;
-    setPosting(true);
-    try {
-      await onPost({ ...summary, title: title.trim(), dept, problem: problem.trim() });
-    } finally {
-      setPosting(false);
-    }
-  };
-
-  return (
-    <div className="summary-card">
-      <div className="sc-h"><ClipboardCheck size={15} /> {t("draftedTitle")}</div>
-      <div className="sc-b">
-        <div className="sc-field">
-          <div className="k">{t("fieldTitle")}</div>
-          <input className="sc-input" value={title} onChange={e => setTitle(e.target.value)}
-                 style={{ fontWeight: 600 }} placeholder={t("titlePlaceholder")} />
-        </div>
-        <div className="sc-field">
-          <div className="k">{t("fieldDept")}</div>
-          <select className="sc-input" value={dept} onChange={e => setDept(e.target.value)}>
-            {Object.keys(DEPTS).map(key => (
-              <option key={key} value={key}>{deptLabel(key)}</option>
-            ))}
-          </select>
-        </div>
-        <div className="sc-field">
-          <div className="k">{t("fieldProblem")}</div>
-          <textarea className="sc-input" value={problem} onChange={e => setProblem(e.target.value)}
-                    style={{ minHeight: 70, resize: "vertical" }}
-                    placeholder={t("problemPlaceholder")} />
-        </div>
-        <div className="sc-field"><div className="k">{t("fieldApproach")}</div><div className="v">{summary.approach}</div></div>
-        <div className="sc-field"><div className="k">{t("fieldData")}</div><div className="v">{summary.data}</div></div>
-        <button className="btn btn-primary btn-sm" style={{ marginTop: 4 }}
-                disabled={posting || !title.trim() || !problem.trim()} onClick={handlePost}>
-          <Plus size={15} /> {posting ? t("posting") : t("postButton")}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function Message({ m, onPost, goBoard, onSplit }) {
-  const { t, tm } = useLang();
+function Message({ m, onQuickReply, parseChoices, isLast, disabled }) {
   if (m.role === "user")
     return (
       <div className="msg user">
@@ -1231,36 +1231,20 @@ function Message({ m, onPost, goBoard, onSplit }) {
       </div>
     );
 
+  const choices = isLast ? parseChoices(m.text) : null;
+
   return (
     <div className="msg bot">
       <div className="msg-ava"><Sparkles size={15} /></div>
       <div style={{ maxWidth: "100%" }}>
-        {m.text && <div className="bubble" style={{ marginBottom: (m.type !== "text") ? 10 : 0 }}>{m.text}</div>}
-
-        {m.type === "duplicate" && (
-          <div className="dup-alert">
-            <div className="dh"><AlertTriangle size={16} /> {t("dupBadge")}</div>
-            <div style={{ fontSize: 13.5 }}>
-              {tm("dupDetail")(m.dup.id, m.dup.title, m.dup.upvotes, m.dup.solutions.length)}
-            </div>
-            <div className="chips" style={{ marginTop: 10 }}>
-              <button className="chip" onClick={goBoard}>{t("dupAddApproach")}</button>
-              <button className="chip" onClick={() => onSplit("It's related but a genuinely different workflow")}>{t("dupPostAnyway")}</button>
-            </div>
-          </div>
-        )}
-
-        {m.type === "split" && (
-          <div className="chips">
-            {m.parts.map(p => (
-              <button key={p} className="chip" onClick={() => onSplit(p)}>
-                <Split size={12} style={{ marginRight: 5 }} />{p}
-              </button>
+        <div className="bubble" style={{ whiteSpace: "pre-line" }}>{m.text}</div>
+        {choices && !disabled && (
+          <div className="chips" style={{ marginTop: 10 }}>
+            {choices.map(c => (
+              <button key={c} className="chip" onClick={() => onQuickReply(c)}>{c}</button>
             ))}
           </div>
         )}
-
-        {m.type === "summary" && <DraftedUseCaseCard summary={m.summary} onPost={onPost} />}
       </div>
     </div>
   );
